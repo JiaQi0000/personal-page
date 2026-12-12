@@ -7,21 +7,68 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    name: Test and typecheck
+  build-image:
+    name: Build CI image
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Build dependencies image
-        id: ci-image
         run: docker build --target deps --tag jq-portfolio-ci .
 
-      - name: Run typecheck
-        if: always() && steps.ci-image.outcome == 'success'
-        run: docker run --rm --volume "$GITHUB_WORKSPACE:/app/workspace" --workdir /app/workspace jq-portfolio-ci sh -c 'PATH="/app/node_modules/.bin:$PATH" pnpm typecheck'
+      - name: Save dependencies image
+        run: docker save jq-portfolio-ci --output jq-portfolio-ci.tar
 
-      - name: Run tests
-        if: always() && steps.ci-image.outcome == 'success'
-        run: docker run --rm --volume "$GITHUB_WORKSPACE:/app/workspace" --workdir /app/workspace jq-portfolio-ci sh -c 'PATH="/app/node_modules/.bin:$PATH" pnpm test'
+      - name: Upload dependencies image
+        uses: actions/upload-artifact@v4
+        with:
+          name: jq-portfolio-ci
+          path: jq-portfolio-ci.tar
+          retention-days: 1
+
+  checks:
+    name: ${{ matrix.name }}
+    needs: build-image
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Test
+            script: test
+          - name: Typecheck
+            script: typecheck
+          - name: Format
+            script: format:check
+          - name: Lint
+            script: lint
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download dependencies image
+        uses: actions/download-artifact@v4
+        with:
+          name: jq-portfolio-ci
+
+      - name: Load dependencies image
+        run: docker load --input jq-portfolio-ci.tar
+
+      - name: Run check in Docker
+        env:
+          CI_SCRIPT: ${{ matrix.script }}
+        run: |
+          tar \
+          --exclude=.git \
+          --exclude=node_modules \
+          --exclude=.next \
+          --exclude=out \
+          --exclude='.env*' \
+          --exclude='*.log' \
+          --exclude='*.tsbuildinfo' \
+          -cf - -C "$GITHUB_WORKSPACE" . |
+          docker run --rm -i \
+              -e CI_SCRIPT="$CI_SCRIPT" \
+              jq-portfolio-ci \
+              sh -c 'tar -xf - -C /app && pnpm "$CI_SCRIPT"'
