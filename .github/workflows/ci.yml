@@ -27,22 +27,11 @@ jobs:
           path: jq-portfolio-ci.tar
           retention-days: 1
 
-  checks:
-    name: ${{ matrix.name }}
+  test:
+    name: Test
     needs: build-image
+    if: always()
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Test
-            script: test
-          - name: Typecheck
-            script: typecheck
-          - name: Format
-            script: format:check
-          - name: Lint
-            script: lint
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -55,20 +44,44 @@ jobs:
       - name: Load dependencies image
         run: docker load --input jq-portfolio-ci.tar
 
-      - name: Run check in Docker
-        env:
-          CI_SCRIPT: ${{ matrix.script }}
+      - name: Run tests in Docker
         run: |
-          tar \
-          --exclude=.git \
-          --exclude=node_modules \
-          --exclude=.next \
-          --exclude=out \
-          --exclude='.env*' \
-          --exclude='*.log' \
-          --exclude='*.tsbuildinfo' \
-          -cf - -C "$GITHUB_WORKSPACE" . |
-          docker run --rm -i \
-              -e CI_SCRIPT="$CI_SCRIPT" \
-              jq-portfolio-ci \
-              sh -c 'tar -xf - -C /app && pnpm "$CI_SCRIPT"'
+          docker create --name jq-portfolio-test jq-portfolio-ci sh -c 'pnpm test'
+          trap 'docker rm --force jq-portfolio-test || true' EXIT
+          docker cp "$GITHUB_WORKSPACE/." jq-portfolio-test:/app
+          docker start --attach jq-portfolio-test
+
+  quality:
+    name: Typecheck, format, lint
+    needs: build-image
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download dependencies image
+        uses: actions/download-artifact@v4
+        with:
+          name: jq-portfolio-ci
+
+      - name: Load dependencies image
+        run: docker load --input jq-portfolio-ci.tar
+
+      - name: Run quality checks in Docker
+        run: |
+          docker create --name jq-portfolio-quality jq-portfolio-ci sh -c '
+            set +e
+            pnpm typecheck
+            typecheck_status=$?
+            pnpm format:check
+            format_status=$?
+            pnpm lint
+            lint_status=$?
+            [ "$typecheck_status" -eq 0 ] &&
+            [ "$format_status" -eq 0 ] &&
+            [ "$lint_status" -eq 0 ]
+          '
+          trap 'docker rm --force jq-portfolio-quality || true' EXIT
+          docker cp "$GITHUB_WORKSPACE/." jq-portfolio-quality:/app
+          docker start --attach jq-portfolio-quality
